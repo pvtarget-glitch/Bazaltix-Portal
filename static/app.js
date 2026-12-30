@@ -40,7 +40,8 @@ function theme(light){
 try{theme(localStorage.getItem('portal.theme')==='light')}catch{theme(false)}
 $('theme').onclick=()=>theme(document.documentElement.dataset.theme!=='light')
 const date=ts=>new Date(ts*1000).toLocaleString('ru',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})
-let me,client,room,tab='feed',sequence=0,action
+const observeRead=readObserver()
+let realtime,me,client,room,tab='feed',sequence=0,action
 const names={active:'Активен',pending:'Приглашён',disabled:'Доступ закрыт'}
 const stages={new:'Новый',active:'В работе',done:'Выполнен',cancelled:'Отменён',waiting:'Ждём ответа',closed:'Закрыто'}
 const path=(id=client.id)=>'v1/clients/'+id
@@ -115,6 +116,14 @@ function show(next){
   document.querySelectorAll('#room section').forEach(n=>n.hidden=n.id!==tab)
   document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('active',b.dataset.tab===tab))
   if(tab==='chat')$('messages').scrollTop=$('messages').scrollHeight
+  const incoming=room?.items.find(i=>i.kind==='message'&&i.author!==me.uid)
+  const read=me.uid?room?.customerRead:room?.teamRead
+  const url=client&&path()
+  observeRead(tab==='chat'&&incoming?.id>read?$('messages').querySelector('[data-id="'+incoming.id+'"]'):null,
+    'message-'+incoming?.id,async()=>{
+      await api(url+'/read',{last:incoming.id})
+      realtime?.update()
+    })
 }
 document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>show(b.dataset.tab))
 function clients(){
@@ -134,20 +143,71 @@ function entry(target,title,sub,text,actions=[],fresh=false){
   if(text)info.append(el('div',text,'text'))
   controls.append(...actions);row.append(info,controls);$(target).append(row)
 }
+let supportLive
+const observeSupport=readObserver()
+$('modal').addEventListener('close',()=>{
+  supportLive?.stop();supportLive=null;observeSupport(null)
+  $('modal').classList.remove('dialogue')
+})
 async function ticket(t){
-  const url=path()+'/tickets/'+t.id
-  const data=await api(url)
+  const cid=client.id,url=path(cid)+'/tickets/'+t.id
+  let data=await api(url),step=0
+  if(cid!==client?.id||$('modal').open)return
   modal('#'+t.remote+' · '+t.subject,stages[data.status],me.uid?[['text','Ваш ответ','area',4000]]:[],'Отправить',me.uid?async body=>{
-    await api(url,body);await load()
+    const result=await api(url,body)
+    step++;data=result
+    $('action').reset();render(true)
+    return false
   }:null)
-  for(const m of data.messages){
-    const buttons=m.filename?[button('↓ '+m.filename,()=>save(url+'/files/'+m.id,m.filename))]:[]
-    entry('extra',m.author,date(m.created),m.body,buttons)
+  $('modal').classList.add('dialogue')
+  const container=$('extra')
+  function render(force=false){
+    const top=container.scrollTop
+    const follow=force||container.scrollHeight-top-container.clientHeight<50
+    container.replaceChildren()
+    $('hint').textContent=stages[data.status]
+    const slot=room.tickets.find(x=>x.id===t.id)
+    if(slot&&slot.status!==data.status){
+      slot.status=data.status;draw()
+    }
+    let incoming
+    for(const m of data.messages){
+      const bubble=el('article','',m.kind==='client'?'mine':'')
+      bubble.append(el('small',m.author+' · '+date(m.created)),el('div',m.body,'text'))
+      if(m.filename)bubble.append(button('↓ '+m.filename,()=>save(url+'/files/'+m.id,m.filename)))
+      if(m.kind==='client'&&data.teamRead!=null)bubble.append(el('small',m.id<=data.teamRead?'✓✓ Прочитано':'✓ Отправлено','receipt'))
+      if(m.kind==='reply'&&m.id>data.customerRead)incoming={bubble,id:m.id}
+      container.append(bubble)
+    }
+    container.scrollTop=follow?container.scrollHeight:top
+    observeSupport(me.uid&&data.customerRead!=null?incoming?.bubble:null,url+incoming?.id,async()=>{
+      await api(url+'/read',{last:incoming.id})
+    })
   }
-  await load()
+  render(true)
+  if(!me.uid)return
+  const root=el('div','')
+  $('hint').after(root)
+  $('modal').addEventListener('close',()=>root.remove(),{once:true})
+  supportLive=liveChat({root,room:t.remote,team:false,url:'/api/live/desk/'+t.id,alerts:false,onNotify:()=>realtime.notify(),
+    hello:()=>({token:sessionStorage.getItem('portal')}),
+    refresh:async()=>{
+      const n=++step,next=await api(url)
+      if(!root.isConnected||n!==step||!$('modal').open)return
+      data=next;render()
+    }})
+  $('fields').querySelector('textarea').oninput=e=>{if(e.target.value)supportLive?.type()}
 }
 function draw(){
   const id=client.id,url=path()
+  const pane=$('messages'),top=pane.scrollTop
+  const follow=pane.dataset.cid!==String(id)||pane.scrollHeight-top-pane.clientHeight<52
+  pane.dataset.cid=id
+  realtime?.watch(id)
+  const read=me.uid?room.customerRead:room.teamRead
+  const other=me.uid?room.teamRead:room.customerRead
+  const count=room.items.filter(i=>i.kind==='message'&&i.author!==me.uid&&i.id>read).length
+  document.querySelector('[data-tab=chat]').textContent='Переписка'+(count?' · '+count:'')
   $('name').textContent=me.uid?'Личный кабинет':client.name
   $('info').textContent=me.uid?'Добро пожаловать, '+client.name:[client.login,client.contact,client.state==='pending'&&client.expires<Date.now()/1000?'Приглашение истекло':names[client.state]].filter(Boolean).join(' · ')
   $('access').hidden=!!me.uid;$('revoke').hidden=client.state==='disabled'
@@ -163,7 +223,7 @@ function draw(){
   for(const target of ['timeline','documents','messages','orderList','ticketList'])$(target).replaceChildren()
   for(const item of room.items){
     const author=item.author?client.name:'Компания'
-    const fresh=item.id>room.seen&&item.author!==me.uid
+    const fresh=item.id>room.seen&&item.author!==me.uid&&(item.kind!=='message'||item.id>read)
     const actions=[]
     if(item.filename&&!item.removed)actions.push(button('↓ Скачать',()=>save('v1/files/'+item.id,item.filename)))
     if(!me.uid&&!item.author&&!item.removed&&['news','file'].includes(item.kind)){
@@ -177,7 +237,10 @@ function draw(){
     if(item.kind==='file')entry('documents',item.title,sub,'',actions,fresh)
     if(item.kind==='message'){
       const bubble=el('article','',item.author===me.uid?'mine':'')
-      bubble.append(el('small',sub),el('div',item.body,'text'));$('messages').prepend(bubble)
+      bubble.dataset.id=item.id
+      bubble.append(el('small',sub),el('div',item.body,'text'))
+      if(item.author===me.uid)bubble.append(el('small',item.id<=other?'✓✓ Прочитано':'✓ Отправлено','receipt'))
+      $('messages').prepend(bubble)
     }
   }
   for(const o of room.orders){
@@ -193,32 +256,46 @@ function draw(){
     if(!$(key).children.length)$(key).append(el('p',text,'blank'))
   }
   show(tab)
+  if(!follow)pane.scrollTop=top
 }
-async function load(id=client?.id){
+const drafts=new Map()
+let selectedId
+async function load(id=selectedId){
+  selectedId=id
   const step=++sequence
   const data=await api('v1/me')
   const target=data.clients.find(c=>c.id===id)||data.clients[0]
   const detail=target?await api(path(target.id)):null
   if(step!==sequence)return
   if(client?.id!==target?.id){
+    const input=$('send').elements.text
+    if(client)drafts.set(client.id,input.value)
     $('send').reset();$('upload').reset();tab='feed'
+    input.value=drafts.get(target?.id)||''
   }
+  selectedId=target?.id
   me=data;client=target;room=detail
   $('auth').hidden=true;$('app').hidden=false
   $('version').textContent='v'+me.version;$('role').textContent=me.uid?'Клиент':'Администратор'
   $('admin').hidden=!!me.uid;$('profile').hidden=!me.uid
   $('room').hidden=!client;$('empty').hidden=!!client
+  if(!realtime)realtime=liveChat({team:!me.uid,root:$('room'),room:client?.id||null,
+    hello:()=>({token:sessionStorage.getItem('portal')}),refresh:()=>load()})
   if(me.uid){
     $('avatar').textContent=client.name.slice(0,1).toUpperCase()
     $('myName').textContent=client.name;$('myLogin').textContent=client.login
-    $('contact').value=client.contact
+    if(document.activeElement!==$('contact'))$('contact').value=client.contact
   }else clients()
   if(client)draw()
 }
 $('seen').onclick=async()=>{await api(path()+'/seen',{last:room.items[0].id});await load()}
 submit('edit',async data=>{await api(path()+'/profile',data);await load();notice('Контакт сохранён')})
 submit('send',async(data,form)=>{
-  await api(path()+'/messages',data);form.reset();await load()
+  const id=client.id
+  await api(path(id)+'/messages',data)
+  if(drafts.get(id)===data.text)drafts.delete(id)
+  if(client?.id===id&&form.elements.text.value===data.text)form.reset()
+  await load()
 })
 submit('upload',async(_,form)=>{
   const url=path(),file=$('file').files[0]
@@ -249,12 +326,4 @@ $('logout').onclick=async()=>{
 if(invite)$('activate').hidden=false
 else if(sessionStorage.getItem('portal')){authorize(sessionStorage.getItem('portal'));load()}
 else $('login').hidden=false
-setInterval(async()=>{
-  if(!me||document.hidden||$('modal').open||document.activeElement===$('contact'))return
-  try{
-    const before=client?.unread||0
-    const data=await api('v1/me')
-    if((data.clients.find(c=>c.id===client?.id)?.unread||0)!==before)await load()
-    else if(!me.uid){me=data;clients()}
-  }catch{}
-},20000)
+$('send').querySelector('textarea').oninput=e=>{if(e.target.value)realtime?.type()}

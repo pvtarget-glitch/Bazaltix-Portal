@@ -58,3 +58,12 @@ dialog::backdrop{background:#05070bcc}
 #extra{max-height:40vh;overflow:auto}
 #toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:var(--bz-panel);border:1px solid var(--bz-accent);border-radius:10px;padding:15px;z-index:5;box-shadow:0 10px 30px #0004}
 @media(max-width:840px){main{grid-template-columns:100%;margin:16px auto;gap:18px}#clients{max-height:200px}#avatar{float:left;margin-right:15px}#edit{clear:both}nav button{padding:9px 7px;font-size:13px}.bz-card{padding:16px}.brand{font-size:17px}#role{display:none}header{padding:11px 3.5vw}#toast{width:90%}}
+.live-bar{display:flex;align-items:center;gap:8px 12px;flex-wrap:wrap;margin:8px 0 15px}
+.live-bar small:before{content:'';display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--bz-muted);margin-right:6px}
+.live-bar .connected:before{background:var(--bz-success)}
+.live-bar span{font-size:13px;font-weight:600;margin-right:auto}
+.live-bar button{padding:5px 9px;font-size:12px}
+.live-bar button[aria-pressed=true]{border-color:var(--bz-accent)}
+.receipt{display:block;font-size:12px;margin:5px 0 0;text-align:right}
+.unread{font-weight:700;color:var(--bz-text);background:var(--bz-tint);border-radius:8px;padding:4px 8px;display:inline-block;width:fit-content}
+dialog.dialogue{width:min(620px,96%)}.dialogue #extra{padding:10px 0}.dialogue textarea{height:82px}

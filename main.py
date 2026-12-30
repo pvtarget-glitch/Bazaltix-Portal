@@ -1,4 +1,7 @@
 """Bazaltix Portal — one installation per organization."""
+import asyncio
+import live
+from fastapi import WebSocket
 import base64
 import hashlib
 import os
@@ -22,19 +25,20 @@ import sources
 ROOT = Path(__file__).parent
 DB = ROOT/"data/portal.sqlite"
 PASSWORD = os.getenv("ADMIN_PASSWORD","")
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 attempts = {}
 
 
 @contextmanager
 def database(write=False):
-    db = sqlite3.connect(DB,timeout=10)
+    db = sqlite3.connect(DB,timeout=10,factory=live.Connection)
     db.row_factory = sqlite3.Row
     try:
         with db:
             db.execute("PRAGMA foreign_keys=ON")
             db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
             yield db
+        live.hub.committed(db)
     finally:
         db.close()
 
@@ -46,6 +50,7 @@ def initialize():
     with database() as db:
         db.executescript("""
         PRAGMA journal_mode=WAL;
+        CREATE TABLE IF NOT EXISTS reads(room INTEGER,team INTEGER,last INTEGER,PRIMARY KEY(room,team));
         CREATE TABLE IF NOT EXISTS clients(
             id INTEGER PRIMARY KEY, login TEXT UNIQUE, name TEXT, contact TEXT DEFAULT '',
             state TEXT DEFAULT 'pending', salt BLOB, verifier BLOB, invite TEXT UNIQUE,
@@ -69,9 +74,11 @@ def initialize():
 @asynccontextmanager
 async def lifespan(app):
     initialize()
+    live.hub.loop = asyncio.get_running_loop()
     with database(True) as db:
         db.execute("DELETE FROM sessions")
     yield
+    live.hub.loop = None
     attempts.clear()
 
 
@@ -230,6 +237,7 @@ def login(body:Login):
 def logout(key=Depends(identity)):
     with database(True) as db:
         db.execute("DELETE FROM sessions WHERE digest=?",(key,))
+        db.notify(None,"auth")
     return {"ok":True}
 
 
@@ -239,6 +247,7 @@ def invitation(db,cid):
     if not db.execute("""UPDATE clients SET state='pending',invite=?,expires=?,salt=NULL,verifier=NULL
                        WHERE id=?""",(digest(token),now()+86400,cid)).rowcount:
         raise HTTPException(404)
+    db.notify(cid,"auth")
     return {"id":cid,"key":token}
 
 
@@ -262,6 +271,7 @@ def revoke(cid:int,key=Depends(admin)):
     with database(True) as db:
         access(db,key,cid)
         db.execute("DELETE FROM sessions WHERE uid=?",(cid,))
+        db.notify(cid,"auth")
         db.execute("UPDATE clients SET state='disabled',salt=NULL,verifier=NULL,invite=NULL,expires=NULL WHERE id=?",(cid,))
     return {"ok":True}
 
@@ -277,6 +287,7 @@ def activate(body:Activation):
             raise HTTPException(410,"Ссылка недействительна. Запросите новое приглашение.")
         db.execute("UPDATE clients SET state='active',invite=NULL,expires=NULL,salt=?,verifier=? WHERE id=?",
                    (salt,verifier,row[0]))
+        db.notify(row[0],"change",True)
         return session(db,row[0])
 
 
@@ -286,8 +297,9 @@ def me(key=Depends(identity)):
         uid = validate(db,key)
         rows = db.execute("""SELECT id,name,login,state,contact,expires,
                (SELECT count(*) FROM items WHERE (client=c.id OR client IS NULL) AND removed IS NULL
-                AND author<>? AND items.id>CASE WHEN ?=0 THEN c.admin_seen ELSE c.seen END) unread
-               FROM clients c WHERE ?=0 OR id=? ORDER BY name,id""",(uid,uid,uid,uid))
+                AND author<>? AND items.id>CASE WHEN ?=0 THEN c.admin_seen ELSE c.seen END
+                AND (kind!='message' OR items.id>coalesce((SELECT last FROM reads WHERE room=c.id AND team=?),0))) unread
+               FROM clients c WHERE ?=0 OR id=? ORDER BY name,id""",(uid,uid,uid==0,uid,uid))
         return dict(version=VERSION,uid=uid,clients=list(map(dict,rows)),
                     services=sources.enabled(),docs=sources.DOCS if not uid else "")
 
@@ -300,6 +312,7 @@ class Profile(Model):
 def profile(cid:int,body:Profile,key=Depends(identity)):
     with database(True) as db:
         access(db,key,cid)
+        db.notify(cid)
         db.execute("UPDATE clients SET contact=? WHERE id=?",(body.contact,cid))
     return {"ok":True}
 
@@ -311,6 +324,7 @@ def record(db,cid,uid,kind,title,body="",filename=None,data=None,source=None):
                          VALUES(?,?,?,?,?,?,?,?,?)""",(cid,uid,kind,title,body,now(),filename,data,source))
     if not result.rowcount:
         raise HTTPException(409,"Документ уже опубликован этому клиенту")
+    db.notify(cid,("client" if uid else "reply") if kind=="message" else "change")
     return {"id":result.lastrowid}
 
 
@@ -324,7 +338,8 @@ def workspace(cid:int,key=Depends(identity)):
         tickets = db.execute("SELECT id,remote,subject,status,updated FROM tickets WHERE client=? ORDER BY id DESC",(cid,))
         field = "seen" if uid else "admin_seen"
         seen = db.execute(f"SELECT {field} FROM clients WHERE id=?",(cid,)).fetchone()[0]
-        return dict(items=list(map(dict,items)),orders=list(map(dict,orders)),tickets=list(map(dict,tickets)),seen=seen)
+        reads = dict(db.execute("SELECT team,last FROM reads WHERE room=?",(cid,)))
+        return dict(customerRead=reads.get(0,0),teamRead=reads.get(1,0),items=list(map(dict,items)),orders=list(map(dict,orders)),tickets=list(map(dict,tickets)),seen=seen)
 
 
 class Seen(Model):
@@ -336,6 +351,7 @@ def seen(cid:int,body:Seen,key=Depends(identity)):
     with database(True) as db:
         uid = access(db,key,cid)
         field = "seen" if uid else "admin_seen"
+        db.notify(cid)
         db.execute(f"""UPDATE clients SET {field}=max({field},?) WHERE id=?
                       AND EXISTS(SELECT id FROM items WHERE id=? AND (client=? OR client IS NULL))""",
                    (body.last,cid,body.last,cid))
@@ -396,6 +412,9 @@ def download(item:int,key=Depends(identity)):
 @app.post("/api/v1/items/{item}/withdraw")
 def withdraw(item:int,key=Depends(admin)):
     with database(True) as db:
+        target = db.execute("SELECT client FROM items WHERE id=?",(item,)).fetchone()
+        if target:
+            db.notify(target[0])
         if not db.execute("""UPDATE items SET removed=?,data=NULL,source=NULL WHERE id=? AND author=0
                            AND kind IN ('news','file') AND removed IS NULL""",(now(),item)).rowcount:
             raise HTTPException(404)
@@ -403,3 +422,31 @@ def withdraw(item:int,key=Depends(admin)):
 
 
 sources.install(app,database,access,admin,identity,record,now)
+
+
+def socket_user(data):
+    token = data.get("token")
+    if not isinstance(token,str) or not token:
+        raise HTTPException(401)
+    with database() as db:
+        uid = validate(db,digest(token))
+    return uid==0,uid or None
+
+
+@app.websocket("/api/live")
+async def socket(ws:WebSocket):
+    await live.serve(ws,socket_user)
+
+
+@app.post("/api/v1/clients/{cid}/read")
+def mark_read(cid:int,body:Seen,key=Depends(identity)):
+    with database(True) as db:
+        uid = access(db,key,cid)
+        if not db.execute("SELECT 1 FROM items WHERE client=? AND kind='message' AND id=? AND author<>?",
+                          (cid,body.last,uid)).fetchone():
+            raise HTTPException(404)
+        if db.execute("""INSERT INTO reads VALUES(?,?,?) ON CONFLICT(room,team)
+                         DO UPDATE SET last=excluded.last WHERE excluded.last>reads.last""",
+                      (cid,uid==0,body.last)).rowcount:
+            db.notify(cid,"read")
+    return {"ok":True}

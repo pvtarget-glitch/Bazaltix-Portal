@@ -39,6 +39,25 @@ class Portal(unittest.TestCase):
     def file(self,auth):
         return self.post("clients/1/files",auth,filename="Отчёт.pdf",data=base64.b64encode(b"example").decode()).raise_for_status().json()["id"]
 
+
+    def test_live_isolation_and_revocation(self):
+        from starlette.websockets import WebSocketDisconnect
+        self.auth("activate",key=self.invite("boris"),password=self.password)
+        with self.app.websocket_connect("/api/live") as ws:
+            ws.send_json(dict(token=self.anna["Authorization"][7:]))
+            self.assertEqual(ws.receive_json(),dict(type="ready"))
+            self.assertEqual(ws.receive_json(),dict(type="presence",room=1,online=False))
+            ws.send_json(dict(type="watch",room=2))
+            self.post("clients/2/messages",self.owner,text="private").raise_for_status()
+            ws.send_json(dict(type="ping"))
+            self.assertEqual(ws.receive_json(),dict(type="pong"))
+            self.post("clients/1/messages",self.owner,text="hello").raise_for_status()
+            self.assertEqual(ws.receive_json(),dict(type="reply",room=1))
+            self.post("clients/1/revoke",self.owner).raise_for_status()
+            with self.assertRaises(WebSocketDisconnect) as closed:
+                ws.receive_json()
+            self.assertEqual(closed.exception.code,4401)
+
     def test_isolation(self):
         boris = self.auth("activate",key=self.invite("boris"),password=self.password)
         mid = self.file(self.owner)

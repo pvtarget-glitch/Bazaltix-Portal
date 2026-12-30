@@ -1,5 +1,12 @@
 """Optional server-side integrations with explicit recipient binding."""
 import os
+import asyncio
+import hashlib
+import json
+import live
+from fastapi import WebSocket, WebSocketDisconnect
+from websockets.asyncio.client import connect as websocket_connect
+from websockets.exceptions import WebSocketException
 from contextlib import asynccontextmanager
 from typing import Literal
 from uuid import UUID
@@ -57,6 +64,10 @@ class Question(BaseModel):
     text:str = Field(min_length=1,max_length=4000)
 
 
+class Receipt(BaseModel):
+    last:int = Field(gt=0,lt=2**53)
+
+
 class Reply(BaseModel):
     text:str = Field(min_length=1,max_length=4000)
 
@@ -96,6 +107,7 @@ def install(app,database,access,admin,identity,record,now):
             access(db,key,cid)
             if not db.execute("DELETE FROM orders WHERE client=? AND id=?",(cid,item)).rowcount:
                 raise HTTPException(404)
+            db.notify(cid)
             db.execute("UPDATE items SET removed=? WHERE client=? AND source=?",(now(),cid,"order:"+str(item)))
         return {"ok":True}
 
@@ -135,6 +147,7 @@ def install(app,database,access,admin,identity,record,now):
                 row = db.execute("""INSERT INTO tickets(client,origin,remote,secret,subject,status,updated)
                                   VALUES(?,?,?,?,?,'new',?)""",
                                  (cid,DESK,ticket["id"],ticket["key"],body.subject,now()))
+                db.notify(cid)
                 return {"id":row.lastrowid}
 
     def lookup(cid,item,key):
@@ -156,7 +169,7 @@ def install(app,database,access,admin,identity,record,now):
             with database(True) as db:
                 access(db,key,cid)
                 db.execute("UPDATE tickets SET status=?,updated=? WHERE id=?",(data["status"],now(),item))
-            return {"status":data["status"],"messages":[m for m in data["messages"] if m["kind"] in ("reply","client")]}
+            return {"status":data["status"],"teamRead":data.get("teamRead"),"customerRead":data.get("customerRead"),"messages":[m for m in data["messages"] if m["kind"] in ("reply","client")]}
 
     @app.get("/api/v1/clients/{cid}/tickets/{item}")
     async def read(cid:int,item:int,key=Depends(identity)):
@@ -176,3 +189,65 @@ def install(app,database,access,admin,identity,record,now):
             res = await client.get(f"v1/customer/files/{mid}",headers={"X-Ticket":row["secret"]})
             return Response(res.raise_for_status().content,media_type="application/octet-stream",
                             headers={"Content-Disposition":"attachment"})
+
+    @app.post("/api/v1/clients/{cid}/tickets/{item}/read")
+    async def receipt(cid:int,item:int,body:Receipt,key=Depends(identity)):
+        with database() as db:
+            if not access(db,key,cid):
+                raise HTTPException(403)
+        row = lookup(cid,item,key)
+        async with connect(DESK) as client:
+            response = await client.post("v1/customer/read",json={"last":body.last},headers={"X-Ticket":row["secret"]})
+            response.raise_for_status()
+        return {"ok":True}
+
+    @app.websocket("/api/live/desk/{item}")
+    async def relay(ws:WebSocket,item:int):
+        if not live.same_origin(ws):
+            return await ws.close(code=1008)
+        await ws.accept()
+        tasks = set()
+        try:
+            hello = await asyncio.wait_for(live.receive(ws),8)
+            key = hashlib.sha256(hello["token"].encode()).hexdigest()
+            with database() as db:
+                session = db.execute("SELECT uid FROM sessions WHERE digest=?",(key,)).fetchone()
+                if not session or not session[0]:
+                    raise HTTPException(403)
+                cid = session[0]
+            row = lookup(cid,item,key)
+            async with connect(DESK):  # Same trusted origin policy as the HTTP API.
+                endpoint = "ws"+DESK[4:]+"/api/live"
+                async with websocket_connect(endpoint,proxy=None,open_timeout=6,close_timeout=1,max_size=2048) as remote:
+                    await remote.send(json.dumps({"token":row["secret"],"widget":True}))
+
+                    async def upstream():
+                        while True:
+                            packet = await live.receive(ws)
+                            if packet.get("type") in ("typing","ping"):
+                                lookup(cid,item,key)
+                                await remote.send(json.dumps({"type":packet["type"],"room":row["remote"]}))
+
+                    async def downstream():
+                        async for frame in remote:
+                            lookup(cid,item,key)
+                            packet = json.loads(frame)
+                            if packet.get("type") in ("ready","presence","typing","change","read","reply","client","ping","pong"):
+                                await ws.send_json({"type":packet["type"],"room":row["remote"],
+                                                    "online":bool(packet.get("online"))})
+
+                    tasks = {asyncio.create_task(upstream()),asyncio.create_task(downstream())}
+                    done,_ = await asyncio.wait(tasks,return_when=asyncio.FIRST_COMPLETED)
+                    for task in done:
+                        task.result()
+        except (HTTPException,ValueError,TypeError,KeyError,AttributeError,WebSocketDisconnect,
+                WebSocketException,OSError,RuntimeError,asyncio.TimeoutError):
+            pass
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks,return_exceptions=True)
+            try:
+                await ws.close()
+            except (RuntimeError,WebSocketDisconnect):
+                pass

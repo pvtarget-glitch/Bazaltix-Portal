@@ -2,7 +2,7 @@
 
 # Bazaltix Portal
 
-**0.1.0** · [English](#english) · [Roadmap](ROADMAP.md) · [MIT](LICENSE) · `#EAB308`
+**0.2.0** · [English](#english) · [Roadmap](ROADMAP.md) · [MIT](LICENSE) · `#EAB308`
 
 Личный кабинет для обмена документами и сообщениями между компанией и её клиентами. Один контейнер с SQLite работает самостоятельно. CRM, Docs и Desk подключаются независимо друг от друга.
 
@@ -24,7 +24,7 @@ cd Bazaltix-Portal
 
 1. Нажмите «Пригласить клиента». Укажите имя и уникальный логин, например `anna`. Скопируйте ссылку. Передайте её лично получателю. Автоматической рассылки нет.
 2. Для проверки откройте ссылку в приватном окне. Установите пароль от 12 символов. Приглашение действует 24 часа и погашается после успешной активации. Логин виден в профиле. Адрес почты как логин не проверяется.
-3. В обычном окне выберите клиента, откройте «Документы», загрузите отчёт и проверьте адресата перед подтверждением. В приватном окне обновите страницу или дождитесь проверки новых событий через 20 секунд.
+3. В обычном окне выберите клиента, откройте «Документы», загрузите отчёт и проверьте адресата перед подтверждением. Файл появится в приватном окне автоматически.
 4. Скачайте файл со стороны клиента и задайте вопрос в «Переписке». Клиент также может загрузить свой файл для компании. Контакт в профиле редактируется обеими сторонами через API и клиентом через интерфейс.
 5. Нажмите «Отозвать доступ». Сеансы клиента станут недействительными, его архив останется на сервере. «Новое приглашение» заменяет старую ссылку, отключает старый пароль и позволяет снова войти в тот же кабинет. Перед повторной выдачей проверьте личность получателя.
 
@@ -83,11 +83,34 @@ printf '%s\n' "$ADMIN_PASSWORD"
 uvicorn main:app --host 127.0.0.1 --port 8120
 ```
 
+## Переписка в реальном времени
+
+Откройте диалог в двух окнах под разными ролями. «На связи» означает, что подключён WebSocket. При наборе ответа собеседник видит «Печатает…». Для отправки нажмите Ctrl+Enter или ⌘+Enter. Обычный Enter вставляет новую строку.
+
+«Отправлено» означает, что сервер сохранил сообщение. «Прочитано» появляется, когда последнее входящее сообщение видно в открытом диалоге на активной вкладке. Переписка с компанией работает самостоятельно. Черновики хранятся в памяти вкладки отдельно по клиентам. Для живых ответов в открытом клиентом обращении обновите Desk до 0.3.0. Соединение с Desk открывает сервер Portal. Ключ обращения остаётся на сервере.
+
+Звук и системные уведомления включаются по отдельности. Браузер должен разрешить уведомления. Они приходят по WebSocket при открытой фоновой вкладке без текста сообщения. При разрыве соединения включается «Автообновление» раз в 5 секунд на видимой вкладке. После переподключения история загружается с сервера. Для отправки нужен доступ к HTTP API.
+
+Используйте один процесс Uvicorn на установку. Для Nginx добавьте в соответствующий блок server правило для WebSocket, сохранив существующие настройки доступа и HTTPS.
+
+```nginx
+location ^~ /api/live {
+    proxy_pass http://127.0.0.1:8120;
+    proxy_http_version 1.1;
+    proxy_set_header Host $http_host;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_read_timeout 75s;
+}
+```
+
 ## English
 
 Bazaltix Portal is a standalone, single-company client portal with a Russian interface. Run `./setup.sh` with Docker Compose v2 and OpenSSL. Sign in as `admin` at [localhost:8120](http://127.0.0.1:8120) using the generated password. Keep .env private. Deliver the single-use 24-hour invitation directly to its recipient. Open Portal through its public HTTPS origin before creating external invitations.
 
 Clients can exchange files and messages with the company and receive announcements. CRM status lookups, individual Docs copies and Desk conversations are optional. The administrator explicitly verifies recipients. Local copies remain available offline from the source. Back up the entire /app/data volume while the service is stopped. Payment history and appointment booking are on the [roadmap](ROADMAP.md#english).
+
+Version 0.2.0 adds WebSocket updates, typing indicators, read receipts and optional alerts. Use one worker and forward WebSocket upgrades for /api/live. Visible tabs poll every five seconds when disconnected.
 
 ## Bazaltix
 

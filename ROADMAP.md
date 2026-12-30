@@ -2,6 +2,8 @@
 
 [README](README.md) · [English](#english) · [Bazaltix](https://github.com/pvtarget-glitch/Bazaltix-Foundation/blob/main/CATALOG.md)
 
+В 0.2.0 добавлены живая переписка, отметки прочтения и переподключение.
+
 В 0.1.0 доступны самостоятельный кабинет, история привязанных заказов и подключения Docs и Desk.
 
 - [x] **1.** Добавить ручное создание клиентов, приглашения и отзыв доступа.
@@ -17,6 +19,8 @@
 Сначала проверить этот сценарий без дополнительных интеграций. После отключения связанного сервиса локальные данные должны оставаться доступными.
 
 ## English
+
+Version 0.2.0 adds live chat, read receipts and reconnection.
 
 Version 0.1.0 includes standalone accounts, linked order history and optional Docs and Desk connections.
 
