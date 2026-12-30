@@ -1,0 +1,20 @@
+services:
+  portal:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${PORTAL_PORT:-8120}:8120"
+    environment:
+      ADMIN_PASSWORD: "${ADMIN_PASSWORD:?Run ./setup.sh first}"
+      CRM_URL: "${CRM_URL:-}"
+      CRM_KEY: "${CRM_KEY:-}"
+      DOCS_URL: "${DOCS_URL:-}"
+      DESK_URL: "${DESK_URL:-}"
+    volumes: ["portal_data:/app/data"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8120/api/health',timeout=3)"]
+      interval: 20s
+      timeout: 5s
+      retries: 5
+volumes:
+  portal_data:

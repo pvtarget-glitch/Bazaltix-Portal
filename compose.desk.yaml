@@ -1,0 +1,11 @@
+services:
+  portal:
+    networks:
+      default: {}
+      desk: {}
+    environment:
+      DESK_URL: http://desk:8110
+networks:
+  desk:
+    external: true
+    name: "${DESK_NETWORK}"

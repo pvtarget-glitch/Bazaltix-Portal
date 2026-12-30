@@ -1,0 +1,8 @@
+**
+!requirements.txt
+!main.py
+!static/
+!static/**
+!assets/
+!assets/logo.svg
+!sources.py

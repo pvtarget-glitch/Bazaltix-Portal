@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="ru" data-bz="portal">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Bazaltix Portal · Личный кабинет</title><link rel="icon" href="/logo.svg">
+<link rel="stylesheet" href="/static/style.css"><script defer src="/static/app.js"></script>
+</head>
+<body>
+<div id="toast" role="alert" hidden></div>
+<section id="auth" class="bz-card narrow">
+<div class="brand"><img src="/logo.svg" width="38" alt="">Bazaltix Portal</div>
+<form id="login" hidden><h1>Личный кабинет</h1>
+<label>Логин<input name="login" autocomplete="username" required></label>
+<label>Пароль<input type="password" name="password" autocomplete="current-password" required></label>
+<button class="primary wide">Войти</button><p>Для первого входа запросите приглашение у компании.</p></form>
+<form id="activate" hidden><h1>Первый вход</h1><p>Придумайте пароль для своего кабинета. Логин будет указан в профиле.</p>
+<label>Пароль<input type="password" name="password" minlength="12" maxlength="256" placeholder="Не менее 12 символов" autocomplete="new-password" required></label>
+<label>Повторите пароль<input type="password" name="again" autocomplete="new-password" required></label>
+<button class="primary wide">Активировать кабинет</button><a href="/">Назад ко входу</a></form>
+</section>
+<div id="app" hidden>
+<header><div class="brand"><img src="/logo.svg" width="34" alt="">Bazaltix Portal <small id="version"></small></div>
+<div class="row"><span id="role"></span><button id="theme">Тема</button><button id="logout">Выйти</button></div></header>
+<main>
+<aside>
+<div id="admin" hidden>
+<button id="new" class="primary wide">＋ Пригласить клиента</button>
+<button id="announce" class="wide">Объявление для всех</button>
+<h3>Клиенты</h3><input id="search" type="search" placeholder="Найти клиента" aria-label="Поиск клиента">
+<div id="clients"></div></div>
+<div id="profile" class="bz-card" hidden><div id="avatar"></div><h2 id="myName"></h2><p id="myLogin"></p>
+<form id="edit"><label>Телефон или почта<input name="contact" maxlength="160" id="contact"></label><button class="wide">Сохранить контакт</button></form></div>
+</aside>
+<div id="empty" class="bz-card" hidden><h1>Первый клиент</h1><p>Создайте приглашение, передайте ссылку клиенту и опубликуйте документы для него.</p></div>
+<div id="room" hidden>
+<div class="bar"><div><h1 id="name"></h1><small id="info"></small></div>
+<div id="access" class="row"><button id="renew">Новое приглашение</button><button id="revoke" class="danger">Отозвать доступ</button></div></div>
+<nav><button data-tab="feed">События <b id="badge"></b></button><button data-tab="files">Документы</button><button data-tab="chat">Переписка</button><button data-tab="orders">Заказы</button><button data-tab="support">Поддержка</button></nav>
+<section id="feed" class="bz-card"><div class="bar"><h2>Последние события</h2><button id="seen">Отметить прочитанным</button></div><div id="timeline"></div></section>
+<section id="files" class="bz-card" hidden>
+<div class="bar"><h2>Документы</h2><button id="docs">Из Bazaltix Docs</button></div>
+<form class="row" id="upload"><input type="file" id="file" aria-label="Файл" required accept=".pdf,.docx,.xlsx,.txt,.csv,.png,.jpg,.jpeg,.odt"><button class="primary" id="uploadButton">Загрузить</button></form>
+<small>До 10 МиБ · PDF, DOCX, XLSX, ODT, TXT, CSV, PNG, JPG</small>
+<div id="documents"></div></section>
+<section id="chat" class="bz-card" hidden><h2>Переписка</h2><div id="messages"></div>
+<form id="send"><textarea name="text" maxlength="4000" rows="3" placeholder="Введите сообщение" aria-label="Текст сообщения" required></textarea><button class="primary">Отправить</button></form></section>
+<section id="orders" class="bz-card" hidden><div class="bar"><h2>История заказов</h2><button id="attach">Привязать заказ</button></div><p>Этап из CRM на момент последней проверки.</p><div id="orderList"></div></section>
+<section id="support" class="bz-card" hidden><div class="bar"><h2>Обращения в Desk</h2><button id="ask">Новое обращение</button></div><div id="ticketList"></div></section>
+</div></main></div>
+<dialog id="modal"><div class="bar"><h2 id="heading"></h2><button id="close" aria-label="Закрыть">×</button></div>
+<div id="hint"></div><div id="extra"></div><form id="action"><div id="fields"></div><button id="confirm" class="primary wide">Сохранить</button></form><p id="error" role="alert"></p></dialog>
+</body></html>

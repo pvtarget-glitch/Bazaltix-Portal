@@ -1,0 +1,178 @@
+"""Optional server-side integrations with explicit recipient binding."""
+import os
+from contextlib import asynccontextmanager
+from typing import Literal
+from uuid import UUID
+
+import httpx
+from fastapi import Depends, HTTPException, Response
+from pydantic import BaseModel, Field, SecretStr
+
+CRM = os.getenv("CRM_URL","").rstrip("/")
+KEY = os.getenv("CRM_KEY","")
+DESK = os.getenv("DESK_URL","").rstrip("/")
+DOCS = os.getenv("DOCS_URL","").rstrip("/")
+
+
+def enabled():
+    return dict(crm=bool(CRM and KEY),docs=bool(DOCS),desk=bool(DESK))
+
+
+@asynccontextmanager
+async def connect(origin):
+    if not origin:
+        raise HTTPException(409,"Подключение отключено")
+    try:
+        url = httpx.URL(origin)
+        if url.userinfo or url.query or url.fragment or not url.host or url.path!="/" or not (
+            url.scheme=="https" or (url.scheme=="http" and url.host in ("api","desk","docs","127.0.0.1","localhost"))):
+            raise HTTPException(400,"Проверьте адрес сервиса")
+        async with httpx.AsyncClient(base_url=origin+"/api/",trust_env=False,timeout=15) as client:
+            yield client
+    except (httpx.HTTPError,httpx.InvalidURL,KeyError,ValueError,TypeError):
+        raise HTTPException(502,"Проверьте доступность сервиса, права и введённые данные") from None
+
+
+class Order(BaseModel):
+    oid:UUID
+    title:str = Field(min_length=1,max_length=140)
+
+
+async def stage(oid):
+    if not KEY:
+        raise HTTPException(409,"Отсутствует ключ CRM")
+    async with connect(CRM) as client:
+        res = await client.get("v1/orders/"+oid,headers={"Authorization":"Bearer "+KEY})
+        return res.raise_for_status().json()["stage"]
+
+
+class Document(BaseModel):
+    password:SecretStr
+    number:str = Field(pattern=r"^[A-Z0-9]{1,10}-[0-9]{4}-[0-9]{5,12}$")
+    fmt:Literal["pdf","docx"]
+
+
+class Question(BaseModel):
+    subject:str = Field(min_length=1,max_length=140)
+    text:str = Field(min_length=1,max_length=4000)
+
+
+class Reply(BaseModel):
+    text:str = Field(min_length=1,max_length=4000)
+
+
+def install(app,database,access,admin,identity,record,now):
+    @app.post("/api/v1/clients/{cid}/orders")
+    async def attach(cid:int,body:Order,key=Depends(admin)):
+        oid = str(body.oid)
+        value = await stage(oid)
+        with database(True) as db:
+            access(db,key,cid)
+            result = db.execute("""INSERT OR IGNORE INTO orders(client,oid,origin,title,stage,updated)
+                                   VALUES(?,?,?,?,?,?)""",(cid,oid,CRM,body.title,value,now()))
+            if not result.rowcount:
+                raise HTTPException(409,"Заказ уже привязан")
+            return record(db,cid,0,"order","Добавлен заказ",body.title,source="order:"+str(result.lastrowid))
+
+    @app.post("/api/v1/clients/{cid}/orders/{item}")
+    async def refresh(cid:int,item:int,key=Depends(identity)):
+        with database() as db:
+            access(db,key,cid)
+            order = db.execute("SELECT * FROM orders WHERE client=? AND id=?",(cid,item)).fetchone()
+            if not order or order["origin"]!=CRM:
+                raise HTTPException(404)
+        value = await stage(order["oid"])
+        with database(True) as db:
+            access(db,key,cid)
+            if db.execute("UPDATE orders SET stage=?,updated=? WHERE id=? AND client=? AND stage<>?",
+                          (value,now(),item,cid,value)).rowcount:
+                record(db,cid,0,"order","Этап заказа изменён","Откройте раздел заказов")
+            db.execute("UPDATE orders SET updated=? WHERE id=? AND client=?",(now(),item,cid))
+        return {"stage":value}
+
+    @app.post("/api/v1/clients/{cid}/orders/{item}/detach")
+    def detach(cid:int,item:int,key=Depends(admin)):
+        with database(True) as db:
+            access(db,key,cid)
+            if not db.execute("DELETE FROM orders WHERE client=? AND id=?",(cid,item)).rowcount:
+                raise HTTPException(404)
+            db.execute("UPDATE items SET removed=? WHERE client=? AND source=?",(now(),cid,"order:"+str(item)))
+        return {"ok":True}
+
+    @app.post("/api/v1/clients/{cid}/docs")
+    async def publish(cid:int,body:Document,key=Depends(admin)):
+        with database() as db:
+            access(db,key,cid)
+        async with connect(DOCS) as client:
+            res = await client.post("login",json={"password":body.password.get_secret_value()})
+            client.headers["Authorization"]="Bearer "+res.raise_for_status().json()["token"]
+            try:
+                res = await client.get("v1/documents",params={"q":body.number})
+                row = next((r for r in res.raise_for_status().json()["items"] if r["number"]==body.number),None)
+                if not row:
+                    raise HTTPException(404,"Документ не найден в Docs")
+                file = await client.get(f'v1/documents/{int(row["id"])}/{body.fmt}')
+                data = file.raise_for_status().content
+            finally:
+                await client.post("logout",json={})
+        filename = body.number+"."+body.fmt
+        with database(True) as db:
+            access(db,key,cid)
+            return record(db,cid,0,"file",row["title"]+" · "+filename,filename=filename,
+                          data=data,source=f"{cid}|{DOCS}|{filename}")
+
+    @app.post("/api/v1/clients/{cid}/tickets")
+    async def create(cid:int,body:Question,key=Depends(identity)):
+        with database() as db:
+            if not access(db,key,cid):
+                raise HTTPException(403)
+            user = db.execute("SELECT name,contact FROM clients WHERE id=?",(cid,)).fetchone()
+        async with connect(DESK) as client:
+            res = await client.post("v1/tickets",json=dict(name=user["name"][:80],contact=user["contact"][:150],
+                                                           subject=body.subject,text=body.text))
+            ticket = res.raise_for_status().json()
+            with database(True) as db:
+                row = db.execute("""INSERT INTO tickets(client,origin,remote,secret,subject,status,updated)
+                                  VALUES(?,?,?,?,?,'new',?)""",
+                                 (cid,DESK,ticket["id"],ticket["key"],body.subject,now()))
+                return {"id":row.lastrowid}
+
+    def lookup(cid,item,key):
+        with database() as db:
+            access(db,key,cid)
+            row = db.execute("SELECT * FROM tickets WHERE id=? AND client=?",(item,cid)).fetchone()
+            if not row or row["origin"]!=DESK:
+                raise HTTPException(404)
+            return row
+
+    async def exchange(cid,item,key,body=None):
+        row = lookup(cid,item,key)
+        async with connect(DESK) as client:
+            client.headers["X-Ticket"]=row["secret"]
+            res = await client.get("v1/customer") if body is None else await client.post("v1/customer",json=body)
+            data = res.raise_for_status().json()
+            if data["id"]!=row["remote"]:
+                raise HTTPException(409,"Проверьте подключение Desk")
+            with database(True) as db:
+                access(db,key,cid)
+                db.execute("UPDATE tickets SET status=?,updated=? WHERE id=?",(data["status"],now(),item))
+            return {"status":data["status"],"messages":[m for m in data["messages"] if m["kind"] in ("reply","client")]}
+
+    @app.get("/api/v1/clients/{cid}/tickets/{item}")
+    async def read(cid:int,item:int,key=Depends(identity)):
+        return await exchange(cid,item,key)
+
+    @app.post("/api/v1/clients/{cid}/tickets/{item}")
+    async def answer(cid:int,item:int,body:Reply,key=Depends(identity)):
+        with database() as db:
+            if not access(db,key,cid):
+                raise HTTPException(403)
+        return await exchange(cid,item,key,body.model_dump())
+
+    @app.get("/api/v1/clients/{cid}/tickets/{item}/files/{mid}")
+    async def attachment(cid:int,item:int,mid:int,key=Depends(identity)):
+        row = lookup(cid,item,key)
+        async with connect(DESK) as client:
+            res = await client.get(f"v1/customer/files/{mid}",headers={"X-Ticket":row["secret"]})
+            return Response(res.raise_for_status().content,media_type="application/octet-stream",
+                            headers={"Content-Disposition":"attachment"})

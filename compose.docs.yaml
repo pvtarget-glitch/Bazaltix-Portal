@@ -1,0 +1,11 @@
+services:
+  portal:
+    networks:
+      default: {}
+      docs: {}
+    environment:
+      DOCS_URL: http://docs:8100
+networks:
+  docs:
+    external: true
+    name: "${DOCS_NETWORK}"

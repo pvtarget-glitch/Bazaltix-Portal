@@ -1,0 +1,260 @@
+'use strict'
+const $=id=>document.getElementById(id)
+let credentials={},toastTimer
+function el(tag,text,cls=''){
+  const node=document.createElement(tag)
+  node.textContent=text;node.className=cls;return node
+}
+function button(text,action,cls=''){
+  const b=el('button',text,cls);b.type='button';b.onclick=action;return b
+}
+function notice(text){
+  $('toast').textContent=text;$('toast').hidden=false
+  clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('toast').hidden=true,5000)
+}
+window.onunhandledrejection=e=>{notice(e.reason?.message||'Ошибка запроса');e.preventDefault()}
+async function api(route,body,download=false){
+  const res=await fetch('/api/'+route,{method:body?'POST':'GET',headers:{...credentials,'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined})
+  if(!res.ok){
+    if(res.status===401&&credentials.Authorization){sessionStorage.removeItem('portal');location.reload()}
+    const data=await res.json().catch(()=>({}))
+    throw Error(({413:'Слишком большой файл',429:'Повторите через минуту'})[res.status]||data.detail||'Не удалось выполнить запрос')
+  }
+  return download?res.blob():res.json()
+}
+function submit(id,action){
+  const form=$(id)
+  form.onsubmit=async e=>{
+    e.preventDefault()
+    if(form.inert)return
+    form.inert=true
+    try{await action(Object.fromEntries(new FormData(form)),form)}
+    finally{form.inert=false}
+  }
+}
+function theme(light){
+  document.documentElement.dataset.theme=light?'light':'dark'
+  $('theme').textContent=light?'☾ Тёмная':'☀ Светлая'
+  try{localStorage.setItem('portal.theme',document.documentElement.dataset.theme)}catch{}
+}
+try{theme(localStorage.getItem('portal.theme')==='light')}catch{theme(false)}
+$('theme').onclick=()=>theme(document.documentElement.dataset.theme!=='light')
+const date=ts=>new Date(ts*1000).toLocaleString('ru',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})
+let me,client,room,tab='feed',sequence=0,action
+const names={active:'Активен',pending:'Приглашён',disabled:'Доступ закрыт'}
+const stages={new:'Новый',active:'В работе',done:'Выполнен',cancelled:'Отменён',waiting:'Ждём ответа',closed:'Закрыто'}
+const path=(id=client.id)=>'v1/clients/'+id
+function modal(title,hint,fields,caption,callback){
+  $('heading').textContent=title;$('hint').textContent=hint;$('error').textContent=''
+  $('extra').replaceChildren();$('fields').replaceChildren()
+  for(const [name,label,type='text',limit=140] of fields){
+    const row=el('label',label),input=el(type==='area'?'textarea':type==='format'?'select':'input','')
+    input.name=name;input.required=true
+    if(type==='format')input.append(new Option('PDF','pdf'),new Option('DOCX','docx'))
+    else{
+      if(type==='area')input.rows=5
+      else input.type=type
+      input.maxLength=limit
+    }
+    row.append(input);$('fields').append(row)
+  }
+  $('action').hidden=!callback;$('confirm').textContent=caption||''
+  action=callback
+  if(!$('modal').open)$('modal').showModal()
+}
+$('close').onclick=()=>{if(!$('action').inert)$('modal').close()}
+$('modal').oncancel=e=>{if($('action').inert)e.preventDefault()}
+$('modal').onclose=()=>{$('fields').replaceChildren();$('extra').replaceChildren();action=null}
+submit('action',async data=>{
+  $('error').textContent=''
+  try{
+    if(await action(data)!==false)$('modal').close()
+  }catch(error){$('error').textContent=error.message}
+})
+async function invitation(result){
+  await load(result.id)
+  modal('Приглашение готово','Логин · '+client.login+'. Передайте личную ссылку клиенту. Она действует 24 часа и открывается один раз.',[])
+  const input=el('input','');input.readOnly=true;input.value=location.origin+'/#invite='+result.key
+  const copy=button('Скопировать ссылку',async()=>{
+    input.select()
+    try{await navigator.clipboard.writeText(input.value);copy.textContent='Скопировано'}
+    catch{$('error').textContent='Скопируйте выделенную ссылку вручную'}
+  },'primary wide')
+  $('extra').append(input,copy)
+  return false
+}
+$('new').onclick=()=>modal('Пригласить клиента','Укажите имя и уникальный логин латиницей.',[
+  ['name','Имя или организация','text',100],['login','Логин или почта','text',100]],'Создать приглашение',async data=>invitation(await api('v1/clients',data)))
+$('renew').onclick=()=>modal('Новое приглашение',client.name+' · Старый пароль, сессии и ссылки на активацию перестанут работать.',[],'Выпустить ссылку',async()=>invitation(await api(path()+'/invite',{})))
+$('revoke').onclick=()=>modal('Отозвать доступ',client.name+' · Сеансы завершатся. История сохранится.',[],'Отозвать доступ',async()=>{
+  await api(path()+'/revoke',{});await load()
+})
+$('announce').onclick=()=>modal('Объявление','Увидят все текущие и будущие клиенты.',[['title','Заголовок'],['text','Текст','area',4000]],'Опубликовать для всех',async data=>{
+  await api('v1/news',data);await load();show('feed')
+})
+$('docs').onclick=()=>modal('Публикация из Docs','Получатель · '+client.name+' ('+client.login+'). Проверьте номер документа и адрес '+me.docs+'. Пароль не сохраняется.',[
+  ['number','Номер документа в архиве Docs'],['fmt','Формат','format'],['password','Пароль Docs','password',256]],'Опубликовать копию',async data=>{
+  $('fields').querySelector('[type=password]').value=''
+  await api(path()+'/docs',data);await load()
+})
+$('attach').onclick=()=>modal('Привязать заказ','Получатель · '+client.name+' ('+client.login+'). Сверьте ID и клиента в CRM перед публикацией.',[
+  ['oid','UUID заказа в CRM'],['title','Название для клиента']],'Привязать',async data=>{
+  await api(path()+'/orders',data);await load()
+})
+$('ask').onclick=()=>modal('Написать в поддержку','В Desk будут переданы имя, контакт из профиля и вопрос.',[
+  ['subject','Тема'],['text','Сообщение','area',4000]],'Отправить в Desk',async data=>{
+  await api(path()+'/tickets',data);await load()
+})
+async function save(route,filename){
+  const blob=await api(route,null,true)
+  const a=el('a','');a.href=URL.createObjectURL(blob);a.download=filename;a.click()
+  setTimeout(()=>URL.revokeObjectURL(a.href),30000)
+}
+function show(next){
+  tab=next
+  document.querySelectorAll('#room section').forEach(n=>n.hidden=n.id!==tab)
+  document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('active',b.dataset.tab===tab))
+  if(tab==='chat')$('messages').scrollTop=$('messages').scrollHeight
+}
+document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>show(b.dataset.tab))
+function clients(){
+  const target=$('clients');target.replaceChildren()
+  for(const c of me.clients){
+    if(!(c.name+' '+c.login).toLowerCase().includes($('search').value.toLowerCase()))continue
+    const b=button('',()=>load(c.id),'person'+(client?.id===c.id?' active':''))
+    b.append(el('strong',c.name),el('small',c.login+' · '+names[c.state]))
+    if(c.unread)b.append(el('b',c.unread))
+    target.append(b)
+  }
+}
+$('search').oninput=clients
+function entry(target,title,sub,text,actions=[],fresh=false){
+  const row=el('div','','entry'+(fresh?' fresh':'')),info=el('div',''),controls=el('div','','row')
+  info.append(el('strong',title),el('small',sub))
+  if(text)info.append(el('div',text,'text'))
+  controls.append(...actions);row.append(info,controls);$(target).append(row)
+}
+async function ticket(t){
+  const url=path()+'/tickets/'+t.id
+  const data=await api(url)
+  modal('#'+t.remote+' · '+t.subject,stages[data.status],me.uid?[['text','Ваш ответ','area',4000]]:[],'Отправить',me.uid?async body=>{
+    await api(url,body);await load()
+  }:null)
+  for(const m of data.messages){
+    const buttons=m.filename?[button('↓ '+m.filename,()=>save(url+'/files/'+m.id,m.filename))]:[]
+    entry('extra',m.author,date(m.created),m.body,buttons)
+  }
+  await load()
+}
+function draw(){
+  const id=client.id,url=path()
+  $('name').textContent=me.uid?'Личный кабинет':client.name
+  $('info').textContent=me.uid?'Добро пожаловать, '+client.name:[client.login,client.contact,client.state==='pending'&&client.expires<Date.now()/1000?'Приглашение истекло':names[client.state]].filter(Boolean).join(' · ')
+  $('access').hidden=!!me.uid;$('revoke').hidden=client.state==='disabled'
+  $('badge').textContent=client.unread||'';$('seen').hidden=!client.unread
+  $('docs').hidden=!!me.uid||!me.services.docs
+  $('ask').hidden=!me.uid||!me.services.desk
+  $('attach').hidden=!!me.uid||!me.services.crm
+  $('uploadButton').textContent=me.uid?'Передать компании':'Опубликовать клиенту'
+  for(const [name,available] of [['orders',me.services.crm||room.orders.length],['support',me.services.desk||room.tickets.length]]){
+    document.querySelector('[data-tab='+name+']').hidden=!available
+    if(!available&&tab===name)tab='feed'
+  }
+  for(const target of ['timeline','documents','messages','orderList','ticketList'])$(target).replaceChildren()
+  for(const item of room.items){
+    const author=item.author?client.name:'Компания'
+    const fresh=item.id>room.seen&&item.author!==me.uid
+    const actions=[]
+    if(item.filename&&!item.removed)actions.push(button('↓ Скачать',()=>save('v1/files/'+item.id,item.filename)))
+    if(!me.uid&&!item.author&&!item.removed&&['news','file'].includes(item.kind)){
+      actions.push(button('Отозвать',async()=>{
+        if(!confirm(item.kind==='news'?'Скрыть объявление у всех клиентов?':'Отозвать этот файл? Скачанные копии останутся у получателя.'))return
+        await api('v1/items/'+item.id+'/withdraw',{});await load()
+      }))
+    }
+    const sub=[author,date(item.created),item.size?Math.ceil(item.size/1024)+' КБ':'',item.removed?'Отозвано '+date(item.removed):''].filter(Boolean).join(' · ')
+    entry('timeline',item.title,sub,item.body,item.kind==='file'?[button('К файлам',()=>show('files'))]:actions,fresh)
+    if(item.kind==='file')entry('documents',item.title,sub,'',actions,fresh)
+    if(item.kind==='message'){
+      const bubble=el('article','',item.author===me.uid?'mine':'')
+      bubble.append(el('small',sub),el('div',item.body,'text'));$('messages').prepend(bubble)
+    }
+  }
+  for(const o of room.orders){
+    const buttons=[]
+    if(me.services.crm)buttons.push(button('Обновить этап',async()=>{await api(url+'/orders/'+o.id,{});await load()}))
+    if(!me.uid)buttons.push(button('Отвязать',async()=>{
+      if(confirm('Скрыть заказ в кабинете? Заказ в CRM сохранится.')){await api(url+'/orders/'+o.id+'/detach',{});await load()}
+    }))
+    entry('orderList',o.title,o.oid+' · '+date(o.updated),stages[o.stage]||o.stage,buttons)
+  }
+  for(const t of room.tickets)entry('ticketList','#'+t.remote+' · '+t.subject,date(t.updated),stages[t.status],me.services.desk?[button('Переписка',()=>ticket(t))]:[])
+  for(const [key,text] of Object.entries({timeline:'Здесь появятся публикации и сообщения.',documents:'Загруженных документов пока нет.',messages:'Начните переписку.',orderList:'Нет привязанных заказов.',ticketList:'Обращений пока нет.'})){
+    if(!$(key).children.length)$(key).append(el('p',text,'blank'))
+  }
+  show(tab)
+}
+async function load(id=client?.id){
+  const step=++sequence
+  const data=await api('v1/me')
+  const target=data.clients.find(c=>c.id===id)||data.clients[0]
+  const detail=target?await api(path(target.id)):null
+  if(step!==sequence)return
+  if(client?.id!==target?.id){
+    $('send').reset();$('upload').reset();tab='feed'
+  }
+  me=data;client=target;room=detail
+  $('auth').hidden=true;$('app').hidden=false
+  $('version').textContent='v'+me.version;$('role').textContent=me.uid?'Клиент':'Администратор'
+  $('admin').hidden=!!me.uid;$('profile').hidden=!me.uid
+  $('room').hidden=!client;$('empty').hidden=!!client
+  if(me.uid){
+    $('avatar').textContent=client.name.slice(0,1).toUpperCase()
+    $('myName').textContent=client.name;$('myLogin').textContent=client.login
+    $('contact').value=client.contact
+  }else clients()
+  if(client)draw()
+}
+$('seen').onclick=async()=>{await api(path()+'/seen',{last:room.items[0].id});await load()}
+submit('edit',async data=>{await api(path()+'/profile',data);await load();notice('Контакт сохранён')})
+submit('send',async(data,form)=>{
+  await api(path()+'/messages',data);form.reset();await load()
+})
+submit('upload',async(_,form)=>{
+  const url=path(),file=$('file').files[0]
+  if(!file?.size||file.size>10485760)return notice('Выберите непустой файл до 10 МиБ')
+  if(!confirm('Передать '+file.name+' → '+(me.uid?'Компания':client.name+' ('+client.login+')')+'?'))return
+  const data=await new Promise((ok,fail)=>{
+    const reader=new FileReader()
+    reader.onload=()=>ok(reader.result.split(',')[1]);reader.onerror=fail;reader.readAsDataURL(file)
+  })
+  await api(url+'/files',{filename:file.name,data});form.reset();await load()
+})
+function authorize(token){
+  credentials={Authorization:'Bearer '+token};sessionStorage.setItem('portal',token)
+}
+submit('login',async(data,form)=>{
+  form.reset();authorize((await api('login',data)).token);await load()
+})
+const invite=location.hash.match(/^#invite=([a-zA-Z0-9_-]+)$/)?.[1]
+window.onhashchange=()=>location.reload()
+submit('activate',async(data,form)=>{
+  if(data.password!==data.again)return notice('Пароли не совпадают')
+  authorize((await api('activate',{key:invite,password:data.password})).token)
+  form.reset();history.replaceState(null,'','/');await load()
+})
+$('logout').onclick=async()=>{
+  try{await api('logout',{})}finally{sessionStorage.removeItem('portal');location.replace('/')}
+}
+if(invite)$('activate').hidden=false
+else if(sessionStorage.getItem('portal')){authorize(sessionStorage.getItem('portal'));load()}
+else $('login').hidden=false
+setInterval(async()=>{
+  if(!me||document.hidden||$('modal').open||document.activeElement===$('contact'))return
+  try{
+    const before=client?.unread||0
+    const data=await api('v1/me')
+    if((data.clients.find(c=>c.id===client?.id)?.unread||0)!==before)await load()
+    else if(!me.uid){me=data;clients()}
+  }catch{}
+},20000)

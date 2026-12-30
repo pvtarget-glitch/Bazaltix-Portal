@@ -1,0 +1,11 @@
+services:
+  portal:
+    networks:
+      default: {}
+      crm: {}
+    environment:
+      CRM_URL: http://api:3000
+networks:
+  crm:
+    external: true
+    name: "${CRM_NETWORK}"
