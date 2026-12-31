@@ -1,3 +1,4 @@
+import hub_login
 """Bazaltix Portal — one installation per organization."""
 import asyncio
 import live
@@ -25,7 +26,7 @@ import sources
 ROOT = Path(__file__).parent
 DB = ROOT/"data/portal.sqlite"
 PASSWORD = os.getenv("ADMIN_PASSWORD","")
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 attempts = {}
 
 
@@ -172,10 +173,10 @@ class Activation(Model):
     password:SecretStr = Field(min_length=12,max_length=256)
 
 
-def session(db,uid):
+def session(db,uid,ttl=43200):
     token = secrets.token_urlsafe(32)
     db.execute("DELETE FROM sessions WHERE expires<=?",(now(),))
-    db.execute("INSERT INTO sessions VALUES(?,?,?)",(digest(token),uid,now()+43200))
+    db.execute("INSERT INTO sessions VALUES(?,?,?)",(digest(token),uid,now()+ttl))
     return {"token":token}
 
 
@@ -450,3 +451,15 @@ def mark_read(cid:int,body:Seen,key=Depends(identity)):
                       (cid,uid==0,body.last)).rowcount:
             db.notify(cid,"read")
     return {"ok":True}
+
+
+def hub_session(account,ttl):
+    with database(True) as db:
+        if account=="admin":
+            return session(db,0,ttl)["token"]
+        row=db.execute("SELECT id FROM clients WHERE login=? AND state='active'",(account,)).fetchone()
+        if row:
+            return session(db,row["id"],ttl)["token"]
+
+
+hub_login.install(app,"portal","portal",lambda:DB,hub_session)
