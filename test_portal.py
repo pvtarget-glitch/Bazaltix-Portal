@@ -12,6 +12,48 @@ import sources
 
 
 class Portal(unittest.TestCase):
+    def test_orders(self):
+        import uuid
+        oid = str(uuid.uuid4())
+        path = 'clients/1/orders'
+        route = path+'/1/documents'
+        boris = self.auth("activate",key=self.invite("boris"),password=self.password)
+        doc = dict(id=14,title="Report",number="ABC-2026-00021")
+        body = dict(document=14,number=doc["number"])
+        with patch.multiple(sources,CRM="http://api:3000",KEY="key"), patch.object(sources,"stage",return_value="new") as status:
+            self.post(path,self.owner,oid=oid,title="Repair").raise_for_status()
+            self.assertEqual(self.post('clients/2/orders',self.owner,oid=oid,title="Copy").status_code,409)
+            status.return_value="active"
+            for _ in range(2):
+                self.post(path+'/1',self.anna).raise_for_status()
+            main.initialize()
+            history = self.get('clients/1',self.anna).json()['orders'][0]['history']
+            self.assertEqual([x['stage'] for x in history],['active','new'])
+            with patch.object(sources,'order_docs',return_value=(doc,b'%PDF-test')) as upstream:
+                self.assertEqual(self.get(route,self.anna).status_code,403)
+                self.assertEqual(self.post(route,self.anna,**body).status_code,403)
+                self.assertEqual(self.post('clients/2/orders/1/documents',self.owner,**body).status_code,404)
+                upstream.assert_not_called()
+                fid = self.post(route,self.owner,**body).raise_for_status().json()['id']
+                self.assertEqual(self.post(route,self.owner,**body).status_code,409)
+                self.assertEqual(self.get('files/'+str(fid),boris).status_code,404)
+        self.assertEqual(self.get('files/'+str(fid),self.anna).content,b'%PDF-test')
+        self.post(path+'/1/detach',self.owner).raise_for_status()
+        self.assertEqual(self.get('files/'+str(fid),self.anna).status_code,404)
+        self.assertEqual(self.get('clients/1',self.anna).json()['items'],[])
+
+    def test_detach_during_fetch(self):
+        from uuid import uuid4
+        async def late(oid,body):
+            with main.database(True) as db:
+                db.execute('DELETE FROM orders')
+            return dict(title='Late',number='1'),b'%PDF-test'
+        with patch.multiple(sources,CRM="http://api:3000",KEY="key"), patch.object(sources,"stage",return_value="new"), patch.object(sources,'order_docs',late):
+            self.post('clients/1/orders',self.owner,oid=str(uuid4()),title='Test').raise_for_status()
+            res = self.post('clients/1/orders/1/documents',self.owner,document=1,number='1')
+            self.assertEqual(res.status_code,404)
+            self.assertNotIn('Late',self.get('clients/1',self.anna).text)
+
     def setUp(self):
         tmp = self.enterContext(tempfile.TemporaryDirectory())
         password = secrets.token_hex(18)

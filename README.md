@@ -2,7 +2,7 @@
 
 # Bazaltix Portal
 
-**0.3.0** · [English](#english) · [Roadmap](ROADMAP.md) · [MIT](LICENSE) · `#EAB308`
+**0.4.0** · [English](#english) · [Roadmap](ROADMAP.md) · [MIT](LICENSE) · `#EAB308`
 
 Личный кабинет для обмена документами и сообщениями между компанией и её клиентами. Один контейнер с SQLite работает самостоятельно. CRM, Docs и Desk подключаются независимо друг от друга.
 
@@ -45,7 +45,13 @@ DESK_NETWORK=bazaltix-desk_default
 
 ### Заказы CRM
 
-Создайте отдельный ключ с правом `orders:status` и укажите его в CRM_KEY. В карточке клиента привяжите UUID заказа и задайте понятное название. Перед подтверждением сверьте заказ и получателя в CRM. API сообщает только ID и текущий этап. Принадлежность проверяет администратор. Один заказ одновременно привязывается к одному кабинету. Кнопка «Обновить этап» запрашивает актуальный статус. При отключении остаются последние сохранённые статусы.
+Создайте отдельный ключ с правом `orders:status` и укажите его в CRM_KEY. В карточке клиента привяжите UUID заказа и задайте понятное название. Перед подтверждением сверьте заказ и получателя в CRM. При проверке статуса API сообщает только ID и текущий этап. Принадлежность проверяет администратор. Один заказ одновременно привязывается к одному кабинету. Кнопка «Обновить этап» запрашивает актуальный статус. При отключении остаются последние сохранённые статусы.
+
+При открытии раздела «Заказы» и каждую минуту на видимой вкладке Portal проверяет до пяти заказов по очереди. Время в истории означает момент проверки. Между проверками возможны пропуски этапов. При обновлении начальная запись берётся из последнего сохранённого статуса. Показываются 50 последних записей на заказ.
+
+Для выдачи PDF подключите [Docs к CRM](https://github.com/pvtarget-glitch/Bazaltix-Docs) и обновите CRM до 1.1.0-beta.6 или новее. Если нужны только этапы, оставьте прежний ключ. Для PDF выдайте отдельный ключ Portal с двумя правами `orders:status` и `orders:documents`, замените CRM_KEY в .env и выполните `./setup.sh`. Отзовите прежний ключ после проверки. Второе право позволяет серверу получать PDF по UUID любого заказа этой организации. Храните ключ только на сервере.
+
+В CRM откройте «ID заказа». Сверьте UUID и получателя при привязке в Portal. Администратор нажимает «Передать PDF» в заказе и выбирает документ из последних 50 выпущенных через CRM. Проверьте содержимое в CRM до подтверждения. Клиенту доступна только выбранная копия до 10 МиБ. Пароль Docs и прямое подключение Portal к Docs для этого не нужны. При отключении CRM копия остаётся доступной. Отзовите её в файлах или отвяжите заказ для отзыва всех выданных через него PDF. Ранее скачанные копии и независимо опубликованные файлы сохраняются.
 
 ### Документы Docs
 
@@ -105,6 +111,8 @@ location ^~ /api/live {
 ```
 
 ## English
+
+Portal 0.4.0 checks up to five orders per minute while Orders is visible. History shows observed changes only. With CRM 1.1.0-beta.6 connected to Docs, grant the server key both `orders:status` and `orders:documents` only if PDF publication is required. The latter allows reading PDFs for any known order UUID in the organization. Verify the recipient before linking and sharing. Only explicitly published copies are visible to clients. Detaching withdraws these PDFs, but cannot recall downloads.
 
 Bazaltix Portal is a standalone, single-company client portal with a Russian interface. Run `./setup.sh` with Docker Compose v2 and OpenSSL. Sign in as `admin` at [localhost:8120](http://127.0.0.1:8120) using the generated password. Keep .env private. Deliver the single-use 24-hour invitation directly to its recipient. Open Portal through its public HTTPS origin before creating external invitations.
 

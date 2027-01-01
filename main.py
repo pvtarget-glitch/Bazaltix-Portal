@@ -26,7 +26,7 @@ import sources
 ROOT = Path(__file__).parent
 DB = ROOT/"data/portal.sqlite"
 PASSWORD = os.getenv("ADMIN_PASSWORD","")
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 attempts = {}
 
 
@@ -66,6 +66,13 @@ def initialize():
         CREATE TABLE IF NOT EXISTS orders(
             id INTEGER PRIMARY KEY AUTOINCREMENT, client INTEGER REFERENCES clients, oid TEXT UNIQUE,
             origin TEXT, title TEXT, stage TEXT, updated INTEGER);
+        CREATE TABLE IF NOT EXISTS order_history(
+            id INTEGER PRIMARY KEY, link INTEGER REFERENCES orders ON DELETE CASCADE,
+            stage TEXT NOT NULL, observed INTEGER NOT NULL);
+        CREATE INDEX IF NOT EXISTS order_changes ON order_history(link,id);
+        INSERT INTO order_history(link,stage,observed)
+            SELECT id,stage,updated FROM orders WHERE NOT EXISTS
+            (SELECT 1 FROM order_history WHERE link=orders.id);
         CREATE TABLE IF NOT EXISTS tickets(
             id INTEGER PRIMARY KEY, client INTEGER REFERENCES clients, origin TEXT,
             remote INTEGER, secret TEXT, subject TEXT, status TEXT, updated INTEGER);
@@ -336,11 +343,19 @@ def workspace(cid:int,key=Depends(identity)):
         items = db.execute("""SELECT id,author,kind,title,body,created,filename,length(data) size,removed FROM items
               WHERE (client=? OR client IS NULL) AND (removed IS NULL OR ?=0) ORDER BY id DESC""",(cid,uid))
         orders = db.execute("SELECT id,oid,title,stage,updated FROM orders WHERE client=? ORDER BY id DESC",(cid,))
+        rows = {r["id"]:dict(r,history=[],files=[]) for r in orders}
+        for link,row in rows.items():
+            row["history"] = list(map(dict,db.execute(
+                "SELECT stage,observed FROM order_history WHERE link=? ORDER BY id DESC LIMIT 50",(link,))))
+        for fid,source in db.execute("SELECT id,source FROM items WHERE client=? AND removed IS NULL AND source GLOB 'pdf:*'",(cid,)):
+            link = int(source.split(":")[1])
+            if link in rows:
+                rows[link]["files"].append(fid)
         tickets = db.execute("SELECT id,remote,subject,status,updated FROM tickets WHERE client=? ORDER BY id DESC",(cid,))
         field = "seen" if uid else "admin_seen"
         seen = db.execute(f"SELECT {field} FROM clients WHERE id=?",(cid,)).fetchone()[0]
         reads = dict(db.execute("SELECT team,last FROM reads WHERE room=?",(cid,)))
-        return dict(customerRead=reads.get(0,0),teamRead=reads.get(1,0),items=list(map(dict,items)),orders=list(map(dict,orders)),tickets=list(map(dict,tickets)),seen=seen)
+        return dict(customerRead=reads.get(0,0),teamRead=reads.get(1,0),items=list(map(dict,items)),orders=list(rows.values()),tickets=list(map(dict,tickets)),seen=seen)
 
 
 class Seen(Model):

@@ -50,7 +50,38 @@ async def stage(oid):
         raise HTTPException(409,"Отсутствует ключ CRM")
     async with connect(CRM) as client:
         res = await client.get("v1/orders/"+oid,headers={"Authorization":"Bearer "+KEY})
-        return res.raise_for_status().json()["stage"]
+        data = res.raise_for_status().json()
+        if data["id"]!=oid or data["stage"] not in ("new","active","done","cancelled"):
+            raise ValueError()
+        return data["stage"]
+
+
+class Publication(BaseModel):
+    document:int = Field(gt=0,lt=10**15)
+    number:str = Field(min_length=1,max_length=64)
+
+
+async def order_docs(oid,publication=None):
+    if not KEY:
+        raise HTTPException(409,"Подключение отключено")
+    async with connect(CRM) as client:
+        client.headers["Authorization"]="Bearer "+KEY
+        route = f"v1/orders/{oid}/documents"
+        res = await client.get(route)
+        if res.status_code in (403,404):
+            raise HTTPException(409,"Проверьте подключение Docs и право orders:documents в CRM")
+        items = [dict(id=int(r["id"]),title=r["title"],number=r["number"])
+                 for r in res.raise_for_status().json()["items"]]
+        if publication is None:
+            return items
+        doc = next((r for r in items if r["id"]==publication.document and r["number"]==publication.number),None)
+        if not doc:
+            raise HTTPException(409,"Обновите список документов заказа")
+        file = await client.get(route+f"/{publication.document}/pdf")
+        data = file.raise_for_status().content
+        if not data.startswith(b"%PDF-"):
+            raise ValueError()
+        return doc,data
 
 
 class Document(BaseModel):
@@ -83,23 +114,53 @@ def install(app,database,access,admin,identity,record,now):
                                    VALUES(?,?,?,?,?,?)""",(cid,oid,CRM,body.title,value,now()))
             if not result.rowcount:
                 raise HTTPException(409,"Заказ уже привязан")
+            db.execute("INSERT INTO order_history(link,stage,observed) VALUES(?,?,?)",(result.lastrowid,value,now()))
             return record(db,cid,0,"order","Добавлен заказ",body.title,source="order:"+str(result.lastrowid))
+
+    def linked(db,key,cid,item):
+        access(db,key,cid)
+        row = db.execute("SELECT * FROM orders WHERE client=? AND id=?",(cid,item)).fetchone()
+        if not row or row["origin"]!=CRM:
+            raise HTTPException(404)
+        return row
 
     @app.post("/api/v1/clients/{cid}/orders/{item}")
     async def refresh(cid:int,item:int,key=Depends(identity)):
         with database() as db:
-            access(db,key,cid)
-            order = db.execute("SELECT * FROM orders WHERE client=? AND id=?",(cid,item)).fetchone()
-            if not order or order["origin"]!=CRM:
-                raise HTTPException(404)
+            order = linked(db,key,cid,item)
         value = await stage(order["oid"])
         with database(True) as db:
-            access(db,key,cid)
-            if db.execute("UPDATE orders SET stage=?,updated=? WHERE id=? AND client=? AND stage<>?",
-                          (value,now(),item,cid,value)).rowcount:
-                record(db,cid,0,"order","Этап заказа изменён","Откройте раздел заказов")
-            db.execute("UPDATE orders SET updated=? WHERE id=? AND client=?",(now(),item,cid))
+            current = linked(db,key,cid,item)
+            if current["stage"]!=order["stage"] or current["updated"]!=order["updated"]:
+                return {"stage":current["stage"]}
+            stamp = now()
+            db.execute("UPDATE orders SET stage=?,updated=? WHERE id=?",(value,stamp,item))
+            if value!=current["stage"]:
+                db.execute("INSERT INTO order_history(link,stage,observed) VALUES(?,?,?)",(item,value,stamp))
+                labels = dict(new="Новый",active="В работе",done="Выполнен",cancelled="Отменён")
+                record(db,cid,0,"order",current["title"],labels[current["stage"]]+" → "+labels[value],
+                       source=f"stage:{item}:"+str(db.execute("SELECT last_insert_rowid()").fetchone()[0]))
         return {"stage":value}
+
+    @app.get("/api/v1/clients/{cid}/orders/{item}/documents")
+    async def documents(cid:int,item:int,key=Depends(admin)):
+        with database() as db:
+            row = linked(db,key,cid,item)
+        items = await order_docs(row["oid"])
+        with database() as db:
+            linked(db,key,cid,item)
+        return {"items":items}
+
+    @app.post("/api/v1/clients/{cid}/orders/{item}/documents")
+    async def share(cid:int,item:int,body:Publication,key=Depends(admin)):
+        with database() as db:
+            row = linked(db,key,cid,item)
+        doc,data = await order_docs(row["oid"],body)
+        with database(True) as db:
+            linked(db,key,cid,item)
+            filename = f"document-{body.document}.pdf"
+            return record(db,cid,0,"file",row["title"]+" · "+doc["title"]+" · "+doc["number"],
+                          filename=filename,data=data,source=f"pdf:{item}:{body.document}")
 
     @app.post("/api/v1/clients/{cid}/orders/{item}/detach")
     def detach(cid:int,item:int,key=Depends(admin)):
@@ -108,6 +169,8 @@ def install(app,database,access,admin,identity,record,now):
             if not db.execute("DELETE FROM orders WHERE client=? AND id=?",(cid,item)).rowcount:
                 raise HTTPException(404)
             db.notify(cid)
+            db.execute("""UPDATE items SET removed=?,data=NULL WHERE client=? AND removed IS NULL
+                          AND (source GLOB ? OR source GLOB ?)""",(now(),cid,f"stage:{item}:*",f"pdf:{item}:*"))
             db.execute("UPDATE items SET removed=? WHERE client=? AND source=?",(now(),cid,"order:"+str(item)))
         return {"ok":True}
 

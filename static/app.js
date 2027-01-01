@@ -125,7 +125,52 @@ function show(next){
       realtime?.update()
     })
 }
-document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>show(b.dataset.tab))
+let checking=false,cursor=0
+async function checkOrders(){
+  if(checking||tab!=='orders'||document.hidden||!client||!me.services.crm||!room.orders.length)return
+  checking=true
+  const url=path(),orders=room.orders
+  let failed=0
+  try{
+    for(let i=0;i<Math.min(5,orders.length);i++){
+      if(document.hidden||tab!=='orders'||!client||path()!==url)return
+      const order=orders[cursor++%orders.length]
+      try{await api(url+'/orders/'+order.id,{})}catch{failed++}
+    }
+    if(client&&path()===url){
+      $('orderCheck').textContent=failed?'Часть заказов не обновилась. Показаны сохранённые этапы.':'Проверяем до 5 заказов каждые 60 секунд, пока вкладка открыта.'
+      await load()
+    }
+  }finally{checking=false}
+}
+document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{
+  show(b.dataset.tab)
+  if(tab==='orders')checkOrders()
+})
+setInterval(checkOrders,60000)
+async function publishOrder(url,o){
+  const recipient=client.name+' ('+client.login+')'
+  const route=url+'/orders/'+o.id+'/documents'
+  const {items}=await api(route)
+  if(!client||path()!==url||$('modal').open)return
+  if(!items.length)return notice('Для этого заказа пока нет документов из Docs')
+  modal('Передать PDF',o.title+' → '+recipient+'. Сверьте номер документа и получателя.',[])
+  for(const doc of items){
+    const row=el('div','','entry')
+    const send=button('Передать',async()=>{
+      if(!confirm(doc.number+' · '+doc.title+' → '+recipient+'?'))return
+      send.disabled=true
+      try{
+        await api(route,{document:doc.id,number:doc.number})
+        if(row.isConnected)$('modal').close()
+        notice('PDF передан · '+recipient)
+        await load()
+      }finally{send.disabled=false}
+    })
+    row.append(el('div',doc.number+' · '+doc.title),send)
+    $('extra').append(row)
+  }
+}
 function clients(){
   const target=$('clients');target.replaceChildren()
   for(const c of me.clients){
@@ -220,6 +265,7 @@ function draw(){
     document.querySelector('[data-tab='+name+']').hidden=!available
     if(!available&&tab===name)tab='feed'
   }
+  const expanded=new Set(Array.from($('orderList').querySelectorAll('details[open]'),d=>d.dataset.order))
   for(const target of ['timeline','documents','messages','orderList','ticketList'])$(target).replaceChildren()
   for(const item of room.items){
     const author=item.author?client.name:'Компания'
@@ -243,13 +289,26 @@ function draw(){
       $('messages').prepend(bubble)
     }
   }
+  if(!me.services.crm)$('orderCheck').textContent='CRM отключена. Показаны сохранённые этапы.'
   for(const o of room.orders){
+
     const buttons=[]
     if(me.services.crm)buttons.push(button('Обновить этап',async()=>{await api(url+'/orders/'+o.id,{});await load()}))
+    if(!me.uid&&me.services.crm)buttons.push(button('Передать PDF',()=>publishOrder(url,o)))
+    for(const id of o.files){
+      const file=room.items.find(f=>f.id===id)
+      if(file)buttons.push(button('↓ '+file.title,()=>save('v1/files/'+id,file.filename)))
+    }
     if(!me.uid)buttons.push(button('Отвязать',async()=>{
-      if(confirm('Скрыть заказ в кабинете? Заказ в CRM сохранится.')){await api(url+'/orders/'+o.id+'/detach',{});await load()}
+      if(confirm('Скрыть заказ и отозвать переданные через него PDF? Скачанные копии останутся у клиента.')){await api(url+'/orders/'+o.id+'/detach',{});await load()}
     }))
     entry('orderList',o.title,o.oid+' · '+date(o.updated),stages[o.stage]||o.stage,buttons)
+    const details=el('details','')
+    details.dataset.order=String(o.id)
+    details.open=expanded.has(details.dataset.order)
+    details.append(el('summary','История этапов в кабинете'))
+    for(const h of o.history)details.append(el('small',date(h.observed)+' · '+(stages[h.stage]||h.stage)))
+    $('orderList').lastChild.firstChild.append(details)
   }
   for(const t of room.tickets)entry('ticketList','#'+t.remote+' · '+t.subject,date(t.updated),stages[t.status],me.services.desk?[button('Переписка',()=>ticket(t))]:[])
   for(const [key,text] of Object.entries({timeline:'Здесь появятся публикации и сообщения.',documents:'Загруженных документов пока нет.',messages:'Начните переписку.',orderList:'Нет привязанных заказов.',ticketList:'Обращений пока нет.'})){
