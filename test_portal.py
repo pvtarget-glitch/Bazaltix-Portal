@@ -25,6 +25,12 @@ class Portal(unittest.TestCase):
             db.execute("UPDATE clients SET state='blocked' WHERE login='anna'")
         self.assertIsNone(main.inbox_events("anna"))
 
+    def test_flow_check_without_crm(self):
+        with patch.dict(main.os.environ,PORTAL_FLOW_KEY="a"*64),patch.object(sources,"KEY",""):
+            self.assertEqual(self.get("flow/check",self.owner).status_code,403)
+            auth={"Authorization":"Bearer "+"a"*64}
+            self.assertEqual(self.get("flow/check",auth).json(),dict(service="portal",tenant=None))
+
     def test_flow_code(self):
         import uuid
         key="a"*64

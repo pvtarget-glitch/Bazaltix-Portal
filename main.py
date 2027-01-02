@@ -27,7 +27,7 @@ import sources
 ROOT = Path(__file__).parent
 DB = ROOT/"data/portal.sqlite"
 PASSWORD = os.getenv("ADMIN_PASSWORD","")
-VERSION = "0.6.0"
+VERSION = "0.6.1"
 attempts = {}
 
 
@@ -446,6 +446,24 @@ def withdraw(item:int,key=Depends(admin)):
 def flow_secret():
     secret=os.getenv("PORTAL_FLOW_KEY","")
     return secret if sources.enabled()["crm"] and re.fullmatch("[a-f0-9]{64}",secret) else ""
+
+
+@app.get("/api/v1/flow/check")
+async def flow_check(authorization:str=Header("")):
+    key=os.getenv("PORTAL_FLOW_KEY","")
+    if not re.fullmatch("[a-f0-9]{64}",key) or not secrets.compare_digest(authorization.encode(),("Bearer "+key).encode()):
+        raise HTTPException(403)
+    tenant=None
+    if flow_secret():
+        try:
+            async with sources.connect(sources.CRM) as client:
+                response=await client.get("v1/events/automation",headers={"Authorization":"Bearer "+sources.KEY},timeout=3)
+                data=response.raise_for_status().json()
+                if data.get("service")=="crm" and data.get("status") is True:
+                    tenant=data.get("tenant")
+        except HTTPException:
+            pass
+    return {"service":"portal","tenant":tenant}
 
 
 @app.post("/api/v1/flow/code")
