@@ -1,3 +1,4 @@
+from uuid import UUID
 import hub_login
 """Bazaltix Portal — one installation per organization."""
 import asyncio
@@ -26,7 +27,7 @@ import sources
 ROOT = Path(__file__).parent
 DB = ROOT/"data/portal.sqlite"
 PASSWORD = os.getenv("ADMIN_PASSWORD","")
-VERSION = "0.5.0"
+VERSION = "0.6.0"
 attempts = {}
 
 
@@ -66,6 +67,9 @@ def initialize():
         CREATE TABLE IF NOT EXISTS orders(
             id INTEGER PRIMARY KEY AUTOINCREMENT, client INTEGER REFERENCES clients, oid TEXT UNIQUE,
             origin TEXT, title TEXT, stage TEXT, updated INTEGER);
+        CREATE TABLE IF NOT EXISTS flow_codes(
+            digest TEXT PRIMARY KEY, client INTEGER REFERENCES clients, expires INTEGER,
+            origin TEXT NOT NULL, oid TEXT UNIQUE);
         CREATE TABLE IF NOT EXISTS order_history(
             id INTEGER PRIMARY KEY, link INTEGER REFERENCES orders ON DELETE CASCADE,
             stage TEXT NOT NULL, observed INTEGER NOT NULL);
@@ -250,6 +254,7 @@ def logout(key=Depends(identity)):
 
 
 def invitation(db,cid):
+    db.execute("DELETE FROM flow_codes WHERE client=?",(cid,))
     token = secrets.token_urlsafe(32)
     db.execute("DELETE FROM sessions WHERE uid=?",(cid,))
     if not db.execute("""UPDATE clients SET state='pending',invite=?,expires=?,salt=NULL,verifier=NULL
@@ -280,6 +285,7 @@ def revoke(cid:int,key=Depends(admin)):
         access(db,key,cid)
         db.execute("DELETE FROM sessions WHERE uid=?",(cid,))
         db.notify(cid,"auth")
+        db.execute("DELETE FROM flow_codes WHERE client=?",(cid,))
         db.execute("UPDATE clients SET state='disabled',salt=NULL,verifier=NULL,invite=NULL,expires=NULL WHERE id=?",(cid,))
     return {"ok":True}
 
@@ -309,7 +315,7 @@ def me(key=Depends(identity)):
                 AND (kind!='message' OR items.id>coalesce((SELECT last FROM reads WHERE room=c.id AND team=?),0))) unread
                FROM clients c WHERE ?=0 OR id=? ORDER BY name,id""",(uid,uid,uid==0,uid,uid))
         return dict(version=VERSION,uid=uid,clients=list(map(dict,rows)),
-                    services=sources.enabled(),docs=sources.DOCS if not uid else "")
+                    services=sources.enabled(),flow=bool(flow_secret()),docs=sources.DOCS if not uid else "")
 
 
 class Profile(Model):
@@ -435,6 +441,63 @@ def withdraw(item:int,key=Depends(admin)):
                            AND kind IN ('news','file') AND removed IS NULL""",(now(),item)).rowcount:
             raise HTTPException(404)
     return {"ok":True}
+
+
+def flow_secret():
+    secret=os.getenv("PORTAL_FLOW_KEY","")
+    return secret if sources.enabled()["crm"] and re.fullmatch("[a-f0-9]{64}",secret) else ""
+
+
+@app.post("/api/v1/flow/code")
+def flow_code(key=Depends(identity)):
+    if not flow_secret():
+        raise HTTPException(409,"Подключите Flow и CRM")
+    with database(True) as db:
+        cid=validate(db,key)
+        if not cid:
+            raise HTTPException(403)
+        code=secrets.token_hex(16)
+        db.execute("DELETE FROM flow_codes WHERE expires<=? OR (client=? AND oid IS NULL)",(now(),cid))
+        db.execute("INSERT INTO flow_codes(digest,client,expires,origin) VALUES(?,?,?,?)",
+                   (digest(code),cid,now()+3600,sources.CRM))
+        return {"code":code}
+
+
+class FlowOrder(BaseModel):
+    code:str=Field(pattern="^[0-9a-f]{32}$")
+    order:UUID
+
+
+@app.post("/api/v1/flow/orders")
+async def flow_order(body:FlowOrder,authorization:str=Header("")):
+    secret=flow_secret()
+    if not secret or not secrets.compare_digest(authorization.encode(),("Bearer "+secret).encode()):
+        raise HTTPException(403)
+    oid=str(body.order)
+    def lookup(db):
+        row=db.execute("""SELECT f.client,f.oid FROM flow_codes f JOIN clients c ON c.id=f.client
+                        WHERE f.digest=? AND c.state='active' AND f.origin=? AND f.expires>?""",
+                       (digest(body.code),sources.CRM,now())).fetchone()
+        if not row or row["oid"] not in (None,oid):
+            raise HTTPException(409,"Код недействителен")
+        return row
+    with database() as db:
+        if lookup(db)["oid"]:
+            return {"accepted":True}
+    stage=await sources.stage(oid)
+    with database(True) as db:
+        row=lookup(db)
+        if not row["oid"]:
+            cid=row["client"]
+            title="Заказ "+oid[:8]
+            link=db.execute("""INSERT OR IGNORE INTO orders(client,oid,origin,title,stage,updated)
+                            VALUES(?,?,?,?,?,?)""",(cid,oid,sources.CRM,title,stage,now()))
+            if not link.rowcount:
+                raise HTTPException(409,"Заказ уже привязан")
+            db.execute("INSERT INTO order_history(link,stage,observed) VALUES(?,?,?)",(link.lastrowid,stage,now()))
+            db.execute("UPDATE flow_codes SET oid=? WHERE digest=?",(oid,digest(body.code)))
+            record(db,cid,0,"order","Добавлен заказ",title,source="order:"+str(link.lastrowid))
+    return {"accepted":True}
 
 
 sources.install(app,database,access,admin,identity,record,now)

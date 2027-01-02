@@ -98,6 +98,17 @@ $('docs').onclick=()=>modal('Публикация из Docs','Получател
   $('fields').querySelector('[type=password]').value=''
   await api(path()+'/docs',data);await load()
 })
+$('flowCode').onclick=async()=>{
+  const {code}=await api('v1/flow/code',{})
+  modal('Код для заявки','Вставьте код в поле portal вашей анкеты. Код действует один час для одного заказа. Новый код отменяет предыдущий неиспользованный.',[])
+  const input=el('input','')
+  input.readOnly=true;input.value=code
+  $('extra').append(input,button('Скопировать код',async()=>{
+    input.select()
+    try{await navigator.clipboard.writeText(code);notice('Код скопирован')}
+    catch{notice('Скопируйте выделенный код')}
+  }))
+}
 $('attach').onclick=()=>modal('Привязать заказ','Получатель · '+client.name+' ('+client.login+'). Сверьте ID и клиента в CRM перед публикацией.',[
   ['oid','UUID заказа в CRM'],['title','Название для клиента']],'Привязать',async data=>{
   await api(path()+'/orders',data);await load()
@@ -259,6 +270,7 @@ function draw(){
   $('badge').textContent=client.unread||'';$('seen').hidden=!client.unread
   $('docs').hidden=!!me.uid||!me.services.docs
   $('ask').hidden=!me.uid||!me.services.desk
+  $('flowCode').hidden=!me.uid||!me.flow
   $('attach').hidden=!!me.uid||!me.services.crm
   $('uploadButton').textContent=me.uid?'Передать компании':'Опубликовать клиенту'
   for(const [name,available] of [['orders',me.services.crm||room.orders.length],['support',me.services.desk||room.tickets.length]]){

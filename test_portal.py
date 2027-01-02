@@ -25,6 +25,20 @@ class Portal(unittest.TestCase):
             db.execute("UPDATE clients SET state='blocked' WHERE login='anna'")
         self.assertIsNone(main.inbox_events("anna"))
 
+    def test_flow_code(self):
+        import uuid
+        key="a"*64
+        auth={"Authorization":"Bearer "+key}
+        with patch.dict(main.os.environ,PORTAL_FLOW_KEY=key),patch.multiple(sources,CRM="http://api:3000",KEY="key"),patch.object(sources,"stage",return_value="new"):
+            self.assertEqual(self.post("flow/code",self.owner).status_code,403)
+            code=self.post("flow/code",self.anna).raise_for_status().json()["code"]
+            order=str(uuid.uuid4())
+            self.assertEqual(self.post("flow/orders",self.anna,code=code,order=order).status_code,403)
+            for _ in range(2):
+                self.post("flow/orders",auth,code=code,order=order).raise_for_status()
+            self.assertEqual(self.post("flow/orders",auth,code=code,order=str(uuid.uuid4())).status_code,409)
+            self.assertEqual(len(self.get("clients/1",self.anna).json()["orders"]),1)
+
     def test_orders(self):
         import uuid
         oid = str(uuid.uuid4())

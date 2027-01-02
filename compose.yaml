@@ -9,6 +9,7 @@ services:
       BAZALTIX_HUB_ORIGIN: "${BAZALTIX_HUB_ORIGIN:-}"
       ADMIN_PASSWORD: "${ADMIN_PASSWORD:?Run ./setup.sh first}"
       CRM_URL: "${CRM_URL:-}"
+      PORTAL_FLOW_KEY: "${PORTAL_FLOW_KEY:-}"
       CRM_KEY: "${CRM_KEY:-}"
       DOCS_URL: "${DOCS_URL:-}"
       DESK_URL: "${DESK_URL:-}"
