@@ -12,6 +12,19 @@ import sources
 
 
 class Portal(unittest.TestCase):
+    def test_inbox_is_personal(self):
+        self.auth("activate",key=self.invite("boris"),password=self.password)
+        self.post("clients/1/messages",self.owner,text="Private").raise_for_status()
+        self.post("clients/2/messages",self.owner,text="Other").raise_for_status()
+        self.post("clients/1/messages",self.anna,text="Response").raise_for_status()
+        self.post("news",self.owner,title="News",text="Notice").raise_for_status()
+        self.assertEqual([e["obj"] for e in main.inbox_events("anna")],["1.4","1.1"])
+        self.assertEqual([e["obj"] for e in main.inbox_events("boris")],["2.4","2.2"])
+        self.assertEqual([e["obj"] for e in main.inbox_events("admin")],["1.3"])
+        with main.database(True) as db:
+            db.execute("UPDATE clients SET state='blocked' WHERE login='anna'")
+        self.assertIsNone(main.inbox_events("anna"))
+
     def test_orders(self):
         import uuid
         oid = str(uuid.uuid4())

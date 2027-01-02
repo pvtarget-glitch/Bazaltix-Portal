@@ -1,5 +1,7 @@
 # Bazaltix Portal · Roadmap
 
+0.5.0 · Личная лента Hub. Клиент видит входящие сообщения, файлы и общие объявления. Администратор видит сообщения клиентов. Отозванные материалы исключены. «Открыть» ведёт к записи в кабинете. Тексты и вложения остаются в Portal.
+
 [README](README.md) · [English](#english) · [Bazaltix](https://github.com/pvtarget-glitch/Bazaltix-Foundation/blob/main/CATALOG.md)
 
 В 0.2.0 добавлены живая переписка, отметки прочтения и переподключение.

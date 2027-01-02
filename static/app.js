@@ -280,6 +280,7 @@ function draw(){
     }
     const sub=[author,date(item.created),item.size?Math.ceil(item.size/1024)+' КБ':'',item.removed?'Отозвано '+date(item.removed):''].filter(Boolean).join(' · ')
     entry('timeline',item.title,sub,item.body,item.kind==='file'?[button('К файлам',()=>show('files'))]:actions,fresh)
+    $('timeline').lastElementChild.id='activity-'+item.id
     if(item.kind==='file')entry('documents',item.title,sub,'',actions,fresh)
     if(item.kind==='message'){
       const bubble=el('article','',item.author===me.uid?'mine':'')
@@ -318,7 +319,8 @@ function draw(){
   if(!follow)pane.scrollTop=top
 }
 const drafts=new Map()
-let selectedId
+const activity=location.hash.match(/^#activity=(\d+)\.(\d+)$/)
+let selectedId=Number(activity?.[1])||undefined
 async function load(id=selectedId){
   selectedId=id
   const step=++sequence
@@ -346,6 +348,11 @@ async function load(id=selectedId){
     if(document.activeElement!==$('contact'))$('contact').value=client.contact
   }else clients()
   if(client)draw()
+  if(activity&&location.hash===activity[0]&&client?.id===Number(activity[1])){
+    history.replaceState(null,'','/')
+    const row=$('activity-'+activity[2])
+    if(row){row.tabIndex=-1;row.focus();row.scrollIntoView({block:'center'})}
+  }
 }
 $('seen').onclick=async()=>{await api(path()+'/seen',{last:room.items[0].id});await load()}
 submit('edit',async data=>{await api(path()+'/profile',data);await load();notice('Контакт сохранён')})

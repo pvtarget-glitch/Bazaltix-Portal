@@ -63,3 +63,22 @@ def install(app, product, storage_key, db_path, issue):
         return HTMLResponse('<meta charset="utf-8"><title>Bazaltix</title>'
                             f'<meta name="session" data-key="{storage_key}" content="{token}">'
                             '<script src="/static/hub-entry.js" defer></script>',headers=headers)
+
+
+def install_feed(app, product, db_path, read):
+    """Read-only audience. Never accept a browser sign-in ticket here."""
+    from fastapi.responses import JSONResponse
+
+    @app.get("/api/hub/inbox",include_in_schema=False)
+    def feed(request:Request):
+        key=os.getenv("BAZALTIX_HUB_KEY","")
+        origin=os.getenv("BAZALTIX_HUB_ORIGIN","").rstrip("/")
+        auth=request.headers.get("authorization","")
+        headers={"Cache-Control":"no-store"}
+        if origin and re.fullmatch("[0-9a-f]{64}",key) and auth.startswith("Bearer ") and len(auth)<=2048:
+            account=consume(auth[7:],"inbox:"+product,origin,key,db_path())
+            if account and (product=="portal" or account=="admin"):
+                events=read(account)
+                if events is not None:
+                    return JSONResponse({"events":events},headers=headers)
+        return JSONResponse({},403,headers=headers)

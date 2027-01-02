@@ -26,7 +26,7 @@ import sources
 ROOT = Path(__file__).parent
 DB = ROOT/"data/portal.sqlite"
 PASSWORD = os.getenv("ADMIN_PASSWORD","")
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 attempts = {}
 
 
@@ -477,4 +477,19 @@ def hub_session(account,ttl):
             return session(db,row["id"],ttl)["token"]
 
 
+def inbox_events(account):
+    with database() as db:
+        uid=0
+        if account!="admin":
+            client=db.execute("SELECT id FROM clients WHERE login=? AND state='active'",(account,)).fetchone()
+            if not client:
+                return None
+            uid=client[0]
+        rows=db.execute("""SELECT id,created,kind,coalesce(client,?) FROM items
+            WHERE removed IS NULL AND author<>? AND (?=0 OR client=? OR client IS NULL)
+            AND kind IN ('news','message','file') ORDER BY id DESC LIMIT 30""",(uid,uid,uid,uid))
+        return [dict(id=i,at=at,kind=k,obj=f"{cid}.{i}") for i,at,k,cid in rows if cid]
+
+
+hub_login.install_feed(app,"portal",lambda:DB,inbox_events)
 hub_login.install(app,"portal","portal",lambda:DB,hub_session)
